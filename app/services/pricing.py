@@ -5,17 +5,19 @@ import logging
 import threading
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional, Dict, Any, List
-from cachetools import TTLCache
+from typing import Optional, Dict, Any, List, Tuple
 import pytz
 from app.core.config import settings
 from app.repositories.price_history import PriceHistoryRepository
+from app.services.csx_page_parser import parse_market_page
 from app.services.redis_service import RedisService
 
 logger = logging.getLogger(__name__)
 
 PHNOM_PENH_TZ = pytz.timezone("Asia/Phnom_Penh")
 SNAPSHOT_INTERVAL_SECONDS = 30 * 60
+# The source is a broker's public web page, not an API: poll it gently.
+POLL_INTERVAL_SECONDS = 3 * 60
 
 # Standard CSX Stock Ticker Fallbacks (Riel prices)
 FALLBACK_PRICES = {
@@ -41,8 +43,8 @@ class PriceResult:
 
 class PricingService:
     """
-    CSX endpoint: GET /api/v1/website/home/main-and-growth-board-stocks-trades
-    Returns current market data for both main and growth board stocks.
+    CSX prices for main and growth board stocks, read from the public market page of a
+    CSX member broker (see csx_page_parser) and served to callers from Redis.
     """
     def __init__(self):
         self._last_snapshot_ts = 0.0
@@ -56,16 +58,16 @@ class PricingService:
         while True:
             try:
                 # Attempt to acquire lock to prevent thundering herd across workers
-                if RedisService().acquire_lock("csx:poll_lock", timeout=10):
-                    prices = self._fetch_all_prices_from_api(force=True)
-                    # Persist real (never fallback) prices as daily snapshots,
+                if RedisService().acquire_lock("csx:poll_lock", timeout=POLL_INTERVAL_SECONDS - 10):
+                    prices, stale = self._fetch_all_prices()
+                    # Persist real (never fallback or stale) prices as daily snapshots,
                     # throttled — the upsert makes the day's last write the close.
-                    if prices and time.time() - self._last_snapshot_ts >= SNAPSHOT_INTERVAL_SECONDS:
+                    if prices and not stale and time.time() - self._last_snapshot_ts >= SNAPSHOT_INTERVAL_SECONDS:
                         self.snapshot_prices(prices)
                         self._last_snapshot_ts = time.time()
             except Exception as e:
                 logger.error(f"Error in CSX price pre-fetch: {e}")
-            time.sleep(15)
+            time.sleep(POLL_INTERVAL_SECONDS)
 
     def _startup_sync(self):
         """Sync last 60 days from DB to Redis on startup."""
@@ -112,65 +114,22 @@ class PricingService:
             except Exception as e:
                 logger.error(f"Error saving snapshot for {ticker}: {e}")
 
-    def _fetch_all_prices_from_api(self, force: bool = False) -> list:
-        """Helper to fetch from the CSX API and save to Redis."""
-        url = f"{settings.csx_base_url}/api/v1/website/home/main-and-growth-board-stocks-trades"
-        data = {}
+    def _fetch_all_prices(self) -> Tuple[List[dict], bool]:
+        """Read the market page and cache it in Redis. Returns (prices, stale).
+        On any failure returns ([], True) and leaves the last good prices cached."""
         try:
-            # Fast timeout (3s) to prevent blocking
-            r = requests.get(url, timeout=3.0)
+            r = requests.get(settings.csx_price_page_url, timeout=15.0)
             r.raise_for_status()
-            data = r.json()
-        except requests.exceptions.RequestException as e:
-            logger.warning(f"Error fetching from CSX API: {e}")
-            return []
+            page = parse_market_page(r.content.decode("utf-8", errors="replace"))
+        except (requests.exceptions.RequestException, ValueError) as e:
+            logger.warning(f"Error fetching CSX prices: {e}")
+            return [], True
 
-        all_stocks = []
-        try:
-            data_content = data.get("data", {})
-            main_board = data_content.get("mainBoardStockTrades", []) or []
-            growth_board = data_content.get("growthBoardStockTrades", []) or []
-            combined_data = main_board + growth_board
-
-            for stock_data in combined_data:
-                try:
-                    ticker = stock_data.get("issueName", "").strip().upper()
-                    if not ticker:
-                        continue
-                    price_str = str(stock_data.get("currentPrice", "")).replace(",", "")
-                    price = float(price_str)
-                    
-                    # Extract change info
-                    change = 0
-                    change_val = stock_data.get("change")
-                    if change_val is not None:
-                        if isinstance(change_val, str):
-                            change_val = change_val.replace(",", "").strip()
-                            change = int(float(change_val)) if change_val else 0
-                        else:
-                            change = int(change_val)
-                            
-                    change_direction = stock_data.get("changeUpDown", "equal").lower()
-                    
-                    if change_direction == "down" and change > 0:
-                        change = -change
-                    
-                    all_stocks.append({
-                        "ticker": ticker,
-                        "price": price,
-                        "change": change,
-                        "change_direction": change_direction
-                    })
-                except (ValueError, TypeError):
-                    continue
-                    
-            if all_stocks:
-                RedisService().save_latest_prices(all_stocks)
-                
-        except Exception as e:
-            logger.error(f"Error parsing CSX API response: {e}")
-            
-        return all_stocks
+        # `updated_at` is when the source last read CSX, not when we polled, so the
+        # app never presents old prices as fresh.
+        prices = [{**p, "updated_at": page.fetched_at} for p in page.prices]
+        RedisService().save_latest_prices(prices)
+        return prices, page.stale
 
     def get_latest_price(self, symbol: str) -> PriceResult:
         symbol = symbol.upper()
