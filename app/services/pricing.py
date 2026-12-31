@@ -5,7 +5,7 @@ import logging
 import threading
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional, Dict, Any, List, Tuple
+from typing import Optional, Dict, Any, List
 import pytz
 from app.core.config import settings
 from app.repositories.price_history import PriceHistoryRepository
@@ -62,10 +62,10 @@ class PricingService:
             try:
                 # Attempt to acquire lock to prevent thundering herd across workers
                 if RedisService().acquire_lock("csx:poll_lock", timeout=POLL_INTERVAL_SECONDS):
-                    prices, stale = self._fetch_all_prices()
-                    # Persist real (never fallback or stale) prices as daily snapshots,
+                    prices = self._fetch_all_prices()
+                    # Persist real (never fallback or old) prices as daily snapshots,
                     # throttled — the upsert makes the day's last write the close.
-                    if prices and not stale and time.time() - self._last_snapshot_ts >= SNAPSHOT_INTERVAL_SECONDS:
+                    if prices and self._read_today(prices) and time.time() - self._last_snapshot_ts >= SNAPSHOT_INTERVAL_SECONDS:
                         self.snapshot_prices(prices)
                         self._last_snapshot_ts = time.time()
             except Exception as e:
@@ -117,22 +117,32 @@ class PricingService:
             except Exception as e:
                 logger.error(f"Error saving snapshot for {ticker}: {e}")
 
-    def _fetch_all_prices(self) -> Tuple[List[dict], bool]:
-        """Read the market page and cache it in Redis. Returns (prices, stale).
-        On any failure returns ([], True) and leaves the last good prices cached."""
+    @staticmethod
+    def _read_today(prices: List[dict]) -> bool:
+        """True when the source read CSX today (Phnom Penh), so a source that is stuck
+        on an old day never gets recorded as today's price."""
+        try:
+            read_at = datetime.fromisoformat(prices[0]["updated_at"].replace("Z", "+00:00"))
+        except (AttributeError, ValueError):
+            return False
+        return read_at.astimezone(PHNOM_PENH_TZ).date() == datetime.now(PHNOM_PENH_TZ).date()
+
+    def _fetch_all_prices(self) -> List[dict]:
+        """Read the market page and cache it in Redis. On any failure
+        returns [] and leaves the last good prices cached."""
         try:
             r = requests.get(settings.csx_price_page_url, timeout=15.0)
             r.raise_for_status()
             page = parse_market_page(r.content.decode("utf-8", errors="replace"))
         except (requests.exceptions.RequestException, ValueError) as e:
             logger.warning(f"Error fetching CSX prices: {e}")
-            return [], True
+            return []
 
         # `updated_at` is when the source last read CSX, not when we polled, so the
         # app never presents old prices as fresh.
         prices = [{**p, "updated_at": page.fetched_at} for p in page.prices]
         RedisService().save_latest_prices(prices)
-        return prices, page.stale
+        return prices
 
     def get_latest_price(self, symbol: str) -> PriceResult:
         symbol = symbol.upper()

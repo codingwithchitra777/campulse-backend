@@ -19,7 +19,6 @@ _CHUNK = re.compile(r'self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)', re.S)
 class ParsedPage:
     prices: List[dict]
     fetched_at: Optional[str]  # ISO UTC time the broker last read CSX
-    stale: bool                # broker's own flag: its feed is behind
 
 
 def parse_market_page(page: str) -> ParsedPage:
@@ -49,11 +48,8 @@ def parse_market_page(page: str) -> ParsedPage:
     if not prices:
         raise ValueError("no usable stock prices in market page")
 
-    # Freshness fields follow the array as its siblings, before the index history.
+    # `fetchedAt` follows the array as its sibling, before the index history. The page's
+    # own `stale` flag is ignored: it is set even on prices read a couple of minutes ago.
     tail = payload[end:].split('"history"', 1)[0][:1000]
     fetched = re.search(r'"fetchedAt":"([^"]+)"', tail)
-    return ParsedPage(
-        prices=prices,
-        fetched_at=fetched.group(1) if fetched else None,
-        stale='"stale":true' in tail,
-    )
+    return ParsedPage(prices=prices, fetched_at=fetched.group(1) if fetched else None)

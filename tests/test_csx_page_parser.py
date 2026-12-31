@@ -38,11 +38,6 @@ def test_parses_prices_direction_and_freshness(split):
         {"ticker": "DBDE", "price": 2130.0, "change": 0, "change_direction": "equal"},
     ]
     assert page.fetched_at == "2026-12-31T05:42:19Z"
-    assert page.stale is False
-
-
-def test_reports_stale_source():
-    assert parse_market_page(make_page(STOCKS, stale=True)).stale is True
 
 
 def test_skips_rows_without_a_usable_price():
