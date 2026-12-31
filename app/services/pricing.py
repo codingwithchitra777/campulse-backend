@@ -18,6 +18,9 @@ PHNOM_PENH_TZ = pytz.timezone("Asia/Phnom_Penh")
 SNAPSHOT_INTERVAL_SECONDS = 30 * 60
 # The source is a broker's public web page, not an API: poll it gently.
 POLL_INTERVAL_SECONDS = 3 * 60
+# How often a worker checks whether a poll is due (the Redis lock sets the real pace),
+# so a restarted worker that misses the lock does not wait a whole interval.
+LOCK_CHECK_SECONDS = 15
 
 # Standard CSX Stock Ticker Fallbacks (Riel prices)
 FALLBACK_PRICES = {
@@ -58,7 +61,7 @@ class PricingService:
         while True:
             try:
                 # Attempt to acquire lock to prevent thundering herd across workers
-                if RedisService().acquire_lock("csx:poll_lock", timeout=POLL_INTERVAL_SECONDS - 10):
+                if RedisService().acquire_lock("csx:poll_lock", timeout=POLL_INTERVAL_SECONDS):
                     prices, stale = self._fetch_all_prices()
                     # Persist real (never fallback or stale) prices as daily snapshots,
                     # throttled — the upsert makes the day's last write the close.
@@ -67,7 +70,7 @@ class PricingService:
                         self._last_snapshot_ts = time.time()
             except Exception as e:
                 logger.error(f"Error in CSX price pre-fetch: {e}")
-            time.sleep(POLL_INTERVAL_SECONDS)
+            time.sleep(LOCK_CHECK_SECONDS)
 
     def _startup_sync(self):
         """Sync last 60 days from DB to Redis on startup."""
