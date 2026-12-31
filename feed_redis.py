@@ -1,8 +1,9 @@
 import json
+import os
 import redis
 from datetime import datetime
 
-redis_url = "redis://default:FIwEoRahdTexVeF2MlgQRyT2XjhwIUuJ@time-camera-show-26003.db.redis.io:11914"
+redis_url = os.environ["REDIS_URL"]
 client = redis.from_url(redis_url, decode_responses=True)
 
 with open('seed_data.json', 'r') as f:
