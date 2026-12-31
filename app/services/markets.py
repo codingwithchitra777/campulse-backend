@@ -86,3 +86,9 @@ def format_money(value, currency, sign: bool = False) -> str:
     prefix = "-" if amount < 0 else ("+" if sign else "")
     num = format(abs(amount), f",.{dp}f")
     return f"{prefix}{sym}{num}" if cur == "USD" else f"{prefix}{num} {sym}"
+
+
+def format_qty(value) -> str:
+    """Quantity without the NUMERIC(20,4) padding: 90.0000 -> "90", 1.5000 -> "1.5"."""
+    text = f"{Decimal(str(value or 0)):,.4f}"
+    return text.rstrip("0").rstrip(".")

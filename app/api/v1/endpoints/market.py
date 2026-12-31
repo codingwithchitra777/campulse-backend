@@ -159,7 +159,8 @@ def get_chart(
         }
         
         renderer = ChartRenderer()
-        img_buffer = renderer.stock_detail_card(symbol.upper(), chart_buys, chart_sells, [], summary)
+        img_buffer = renderer.stock_detail_card(symbol.upper(), chart_buys, chart_sells, [], summary,
+                                                trades[0].get("currency", "KHR") if trades else "KHR")
         
         img_buffer.seek(0)
         return StreamingResponse(img_buffer, media_type="image/png")

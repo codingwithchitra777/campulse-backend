@@ -23,7 +23,7 @@ def make_page(stocks, stale=False, split=None):
 
 
 STOCKS = [
-    {"symbol": "ABC", "name": 'ធនាគារ "អេស៊ីលីដា" [x]', "price": 9780, "change": 60},
+    {"symbol": "ABC", "name": 'ធនាគារ "អេស៊ីលីដា" [x]', "price": 9780, "change": 60, "amount": 54439},
     {"symbol": "GTI", "name": "Grand Twins", "price": 7980, "change": -20},
     {"symbol": "DBDE", "name": "DBD", "price": 2130, "change": 0},
 ]
@@ -33,9 +33,9 @@ STOCKS = [
 def test_parses_prices_direction_and_freshness(split):
     page = parse_market_page(make_page(STOCKS, split=split))
     assert page.prices == [
-        {"ticker": "ABC", "price": 9780.0, "change": 60, "change_direction": "up"},
-        {"ticker": "GTI", "price": 7980.0, "change": -20, "change_direction": "down"},
-        {"ticker": "DBDE", "price": 2130.0, "change": 0, "change_direction": "equal"},
+        {"ticker": "ABC", "price": 9780.0, "change": 60, "change_direction": "up", "volume": 54439},
+        {"ticker": "GTI", "price": 7980.0, "change": -20, "change_direction": "down", "volume": 0},
+        {"ticker": "DBDE", "price": 2130.0, "change": 0, "change_direction": "equal", "volume": 0},
     ]
     assert page.fetched_at == "2026-12-31T05:42:19Z"
 

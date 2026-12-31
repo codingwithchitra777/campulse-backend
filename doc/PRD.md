@@ -64,7 +64,7 @@ The Telegram Bot operates as a fast-input journal interface. It supports the fol
 *   `/top_tickers` - Lists the top 5 most profitable stock positions.
 
 #### B. Visual Cards & Charts Generation
-*   **Matplotlib Rendering**: Use a dark-themed, premium design language (defined in `app/utils/theme.py`) to generate visual PNG/JPG cards.
+*   **SVG Rendering (resvg)**: Use a dark-themed, premium design language (defined in `app/utils/chart_renderer.py`) to generate visual PNG/JPG cards.
 *   **Visual Deliverables**:
     *   *Price Cards*: Colored gradients showing stock price, daily movement, and trend arrows.
     *   *Stock Details*: Tabular chart breaking down open buy lots and sell history.
@@ -97,7 +97,7 @@ graph TD
 *   **Libraries**:
     *   `python-telegram-bot` (v21.6)
     *   `psycopg2-binary` (PostgreSQL client pool)
-    *   `matplotlib` (visual card generation)
+    *   `resvg-py` (visual card generation)
     *   `cachetools` (45-second pricing cache)
     *   `pydantic` (validation)
     *   `logfire` (OpenTelemetry instrumentation)

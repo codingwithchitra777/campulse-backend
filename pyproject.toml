@@ -7,7 +7,7 @@ dependencies = [
     "requests",
     "cachetools",
     "pydantic",
-    "matplotlib",
+    "resvg-py>=0.6,<0.7",
     "pytz",
     "fastapi[standard]<0.137.0",
     "uvicorn",

@@ -14,7 +14,7 @@ from app.services.pricing import pricing_service_instance
 from app.services.portfolio import PortfolioService
 from app.services.redis_service import RedisService
 from app.services.trade_service import record_trade
-from app.services.markets import format_money
+from app.services.markets import format_money, format_qty
 from app.utils.chart_renderer import ChartRenderer
 from app.services import telegram_client
 
@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 HELP_TEXT = (
     "\U0001F680 CamPulse ✅\n\n"
     "\U0001F4CA /price$ABC or /show_all\n"
+    "\U0001F5FA /heatmap - Today's market heat map\n"
     "\U0001F4BC /buy$ABC 7300 100\n"
     "\U0001F4BC /sell$ABC 7400 100\n"
     "\U0001F4C8 /portfolio, /position ABC\n"
@@ -109,6 +110,8 @@ class TelegramBotService:
                 self._price(account_id, chat_id, remainder)
             elif command == "show_all":
                 self._show_all(account_id, chat_id)
+            elif command == "heatmap":
+                self._heatmap(account_id, chat_id)
             else:
                 self.client.send_message(chat_id, HELP_TEXT)
         except Exception as e:
@@ -157,7 +160,9 @@ class TelegramBotService:
             return
         change = float(res.change or 0) if res.change is not None else 0.0
         direction = (res.change_direction or "equal").lower()
-        img = self.renderer.price_card(ticker, price, change, direction)
+        quote = next((s for s in self.pricing.get_all_prices() if s.get("ticker") == ticker), {})
+        img = self.renderer.price_card(ticker, price, change, RedisService().get_sparkline(ticker),
+                                       quote.get("volume"), quote.get("updated_at"))
         emoji = "\U0001F4C8" if direction == "up" else ("\U0001F4C9" if direction == "down" else "➡️")
         self.client.send_photo(chat_id, img, f"{emoji} {ticker} | {format_money(price, 'KHR')}")
 
@@ -181,11 +186,12 @@ class TelegramBotService:
                 caption += "\n(Lot matching failed, but trade saved)"
             elif result["allocations"]:
                 matched = [
-                    f"#{self._seq_of(a.get('buyTradeId'))} ({a['qtyAllocated']}@{a['buyPrice']:,})"
+                    f"#{self._seq_of(a.get('buyTradeId'))} ({format_qty(a['qtyAllocated'])} at {format_money(a['buyPrice'], trade.get('currency'))})"
                     for a in result["allocations"]
                 ]
                 caption += f"\n\U0001F4E6 Matched: {', '.join(matched)}"
-        img = self.renderer.trade_card(ticker, side, price, qty, trade["commission"], trade["seq"])
+        img = self.renderer.trade_card(ticker, side, price, qty, trade["commission"], trade["seq"],
+                                       trade.get("currency", "KHR"))
         self.client.send_photo(chat_id, img, caption)
 
     def _seq_of(self, trade_id: Optional[str]) -> int:
@@ -198,7 +204,9 @@ class TelegramBotService:
             self.client.send_message(chat_id, "Usage: /position ABC")
             return
         pos = self.portfolio.position_detail(user_id, ticker)
-        self.client.send_photo(chat_id, self.renderer.position_card(ticker, pos), f"Position: {ticker}")
+        trades = self.trade_repo.list_trades(user_id, ticker)
+        currency = trades[0].get("currency", "KHR") if trades else "KHR"
+        self.client.send_photo(chat_id, self.renderer.position_card(ticker, pos, currency), f"Position: {ticker}")
 
     def _stock(self, user_id: str, chat_id: int, remainder: str) -> None:
         ticker = CommandParser.parse_symbol(remainder)
@@ -224,18 +232,19 @@ class TelegramBotService:
             matched = [{"buySeq": self._seq_of(a["buyTradeId"]), "qty": a["qtyAllocated"], "price": a["buyPrice"]}
                        for a in sell_allocs]
             sell_data.append({"seq": sell["seq"], "qty": sell["qty"], "price": sell["price"],
-                              "pnl": sum(int(a["realisedPnl"]) for a in sell_allocs), "matched": matched})
+                              "pnl": sum(a["realisedPnl"] for a in sell_allocs), "matched": matched})
 
         total_bought = sum(t["qty"] for t in buys)
         total_allocated = sum(int(a["qtyAllocated"]) for a in allocs)
-        realised = sum(int(a["realisedPnl"]) for a in allocs)
+        realised = sum(a["realisedPnl"] for a in allocs)
+        currency = trades[0].get("currency", "KHR")
         summary = {"totalBought": total_bought, "totalSold": sum(t["qty"] for t in sells),
                    "remaining": total_bought - total_allocated, "realisedPnl": realised}
-        img = self.renderer.stock_detail_card(ticker, buy_data, sell_data, allocs, summary)
+        img = self.renderer.stock_detail_card(ticker, buy_data, sell_data, allocs, summary, currency)
         emoji = "\U0001F4C8" if realised >= 0 else "\U0001F4C9"
         self.client.send_photo(
             chat_id, img,
-            f"{emoji} {ticker} | P/L: {format_money(realised, 'KHR', sign=True)} | Remaining: {total_bought - total_allocated}"
+            f"{emoji} {ticker} | P/L: {format_money(realised, currency, sign=True)} | Remaining: {format_qty(total_bought - total_allocated)}"
         )
 
     def _portfolio(self, user_id: str, chat_id: int) -> None:
@@ -243,10 +252,14 @@ class TelegramBotService:
         if not rows:
             self.client.send_message(chat_id, "\U0001F4ED No trades yet.")
             return
-        total = sum(int(r.get("realisedPnl", 0)) + int(r.get("unrealisedPnl", 0)) for r in rows)
-        emoji = "\U0001F4C8" if total >= 0 else "\U0001F4C9"
+        # One total per currency: riel and dollars are never added together.
+        totals: dict = {}
+        for r in rows:
+            totals[r["currency"]] = totals.get(r["currency"], 0) + r["realisedPnl"] + r["unrealisedPnl"]
+        emoji = "\U0001F4C8" if all(t >= 0 for t in totals.values()) else "\U0001F4C9"
+        total_text = " | ".join(format_money(t, cur, sign=True) for cur, t in sorted(totals.items()))
         self.client.send_photo(chat_id, self.renderer.portfolio_card(user_id, rows),
-                               f"{emoji} Portfolio | Total: {format_money(total, 'KHR', sign=True)}")
+                               f"{emoji} Portfolio | Total: {total_text}")
 
     def _show_all(self, user_id: str, chat_id: int) -> None:
         stocks = self.pricing.get_all_prices()
@@ -263,19 +276,26 @@ class TelegramBotService:
             
         self.client.send_photo(chat_id, self.renderer.all_stocks_card(stocks, sparklines), "\U0001F4C8 Market Overview")
 
+    def _heatmap(self, user_id: str, chat_id: int) -> None:
+        stocks = self.pricing.get_all_prices()
+        if not stocks:
+            self.client.send_message(chat_id, "❌ No data.")
+            return
+        self.client.send_photo(chat_id, self.renderer.heatmap_card(stocks), "\U0001F5FA Market heat map")
+
     def _top_orders(self, user_id: str, chat_id: int) -> None:
         ranked = self.portfolio.top_profitable_buy_orders(user_id, limit=5)
         if not ranked:
             self.client.send_message(chat_id, "No realised profits yet.")
             return
-        self.client.send_photo(chat_id, self.renderer.rankings_card("TOP ORDERS", ranked, is_tickers=False))
+        self.client.send_photo(chat_id, self.renderer.rankings_card("Top buy orders", ranked, is_tickers=False))
 
     def _top_tickers(self, user_id: str, chat_id: int) -> None:
         ranked = self.portfolio.top_profitable_tickers(user_id, limit=5)
         if not ranked:
             self.client.send_message(chat_id, "No realised profits yet.")
             return
-        self.client.send_photo(chat_id, self.renderer.rankings_card("TOP TICKERS", ranked, is_tickers=True))
+        self.client.send_photo(chat_id, self.renderer.rankings_card("Top stocks", ranked, is_tickers=True))
 
     # --- Daily reminder broadcasts ---
 

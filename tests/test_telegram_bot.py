@@ -122,6 +122,13 @@ def test_price_replies_with_photo(tg_user):
     assert cap.photos[0][0] == tg_id
 
 
+def test_heatmap_replies_with_photo(tg_user):
+    user_id, tg_id = tg_user
+    cap = CaptureClient()
+    TelegramBotService(client=cap).dispatch(user_id, tg_id, "Pytest", "/heatmap")
+    assert len(cap.photos) == 1
+
+
 def test_buy_then_sell_persists_and_reports_pnl(tg_user):
     user_id, tg_id = tg_user
     cap = CaptureClient()

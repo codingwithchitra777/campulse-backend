@@ -299,10 +299,12 @@ class PortfolioService:
     def top_profitable_tickers(self, user_id: str, limit: int = 5) -> List[Dict[str, Any]]:
         allocs = self.alloc_repo.list_allocations(user_id)
         pnl_by_ticker = defaultdict(lambda: Decimal(0))
+        currency: Dict[str, str] = {}
         for a in allocs:
             pnl_by_ticker[a["ticker"]] += Decimal(a["realisedPnl"])
+            currency.setdefault(a["ticker"], a.get("currency", "KHR"))
         ranked = sorted(pnl_by_ticker.items(), key=lambda x: x[1], reverse=True)[:limit]
-        return [{"ticker": t, "realisedPnl": p} for t, p in ranked]
+        return [{"ticker": t, "realisedPnl": p, "currency": currency[t]} for t, p in ranked]
 
     def top_profitable_buy_orders(self, user_id: str, limit: int = 5) -> List[Dict[str, Any]]:
         allocs = self.alloc_repo.list_allocations(user_id)
@@ -322,6 +324,7 @@ class PortfolioService:
                 "seq": t.get("seq"),
                 "ticker": t.get("ticker"),
                 "buyPrice": t.get("price"),
+                "currency": t.get("currency", "KHR"),
                 "realisedPnl": pnl
             })
         return out

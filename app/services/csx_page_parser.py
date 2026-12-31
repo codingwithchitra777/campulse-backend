@@ -35,6 +35,7 @@ def parse_market_page(page: str) -> ParsedPage:
             ticker = str(stock["symbol"]).strip().upper()
             price = float(stock["price"])
             change = int(float(stock.get("change") or 0))
+            volume = int(stock.get("amount") or 0)
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
         if not ticker or not price > 0:
@@ -44,6 +45,7 @@ def parse_market_page(page: str) -> ParsedPage:
             "price": price,
             "change": change,
             "change_direction": "up" if change > 0 else "down" if change < 0 else "equal",
+            "volume": volume,  # shares traded today
         })
     if not prices:
         raise ValueError("no usable stock prices in market page")
